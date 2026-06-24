@@ -2,10 +2,12 @@
 credentials.json
 token.json
 
-# Your resume / personal docs
+# Attachments / personal docs (avoid committing files you only mean to attach)
 *.docx
 *.pdf
 *.doc
+*.xlsx
+*.csv
 
 # Python
 __pycache__/

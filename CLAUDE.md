@@ -1,30 +1,29 @@
-# Gmail Recruiter Draft Kit — notes for Claude
+# Gmail Draft Kit — notes for Claude
 
-This repo turns recruiter emails into **Gmail reply-drafts with the user's
-resume attached**. You (Claude) help by reading the inbox, identifying genuine
-recruiter outreach, and writing the reply bodies; `gmail_drafts.py` creates the
-actual drafts with the attachment.
+This repo creates **Gmail draft emails with file attachments**. You (Claude) help
+by composing the emails and filling in the `DRAFTS` list; `gmail_drafts.py`
+creates the actual drafts with the attachments.
 
 ## How it works
 
 - `gmail_drafts.py` talks to the Gmail API with the `gmail.modify` scope: it can
   read mail and create/delete **drafts** only. It cannot send or permanently
   delete mail.
-- The replies live in the `DRAFTS` list at the top of `gmail_drafts.py`. Each
-  entry: `key`, `to`, `subject`, `orig_id` (the recruiter message id you're
-  replying to), and `body`.
-- A draft is threaded to `orig_id` so it appears in the right conversation.
+- The drafts live in the `DRAFTS` list at the top of `gmail_drafts.py`. Each
+  entry supports: `key`, `to`, `subject`, `body`, optional `cc`, optional
+  `attachments` (list of file paths), and optional `reply_to_id` (a Gmail message
+  id — set it to thread the draft as a reply into that conversation; omit it for
+  a brand-new email).
 
 ## Typical workflow
 
-1. Search the user's Gmail for unanswered recruiter emails (skip job-board
-   alerts, ATS auto-confirmations, and rejections — only genuine personal
-   outreach from a recruiter).
-2. For each one, read the original message and draft a tailored `body`. Pull the
-   recruiter's name, the role, and the requirements from their email.
-3. Fill in `to`, `subject` (keep `Re: ` + their subject so it threads), and
-   `orig_id` (the Gmail message id of their email).
-4. Add/replace entries in the `DRAFTS` list, then run:
+1. Figure out what the user wants drafted (a new email, or a reply to a specific
+   message) and which file(s) to attach.
+2. If it's a reply, find the Gmail message id of the email being replied to and
+   put it in `reply_to_id`; keep `subject` as `Re: <original subject>`.
+3. Add/replace entries in the `DRAFTS` list with `to`, `subject`, `body`, and
+   `attachments`.
+4. Run:
    ```
    python gmail_drafts.py create
    ```
@@ -38,12 +37,5 @@ actual drafts with the attachment.
   `token.json` and have the user run `auth` again.
 - `credentials.json` (OAuth client) and `token.json` are secrets — never commit,
   print, or paste their contents.
-
-## Content rules
-
-- Only share details the recruiter asked for and that are safe (location, rate,
-  work authorization, contact). **Never** put SSN, full date of birth, or other
-  sensitive identifiers in a draft — those belong only in secure onboarding
-  forms after an offer.
-- Keep the tone professional and concise; tie the user's background to what the
-  recruiter listed.
+- Attachment paths can be bare filenames (resolved against the repo folder) or
+  absolute paths. Confirm the file exists before running `create`.

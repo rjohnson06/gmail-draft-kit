@@ -1,22 +1,25 @@
-# Gmail Recruiter Draft Kit
+# Gmail Draft Kit
 
-A small Python script that creates **Gmail reply-drafts with your resume
-attached**, threaded into the right conversation. You review every draft in
-Gmail and hit send yourself — the script never sends or deletes mail.
+A small Python script that creates **Gmail draft emails with file attachments**,
+via the Gmail API. It can draft a brand-new email or a reply that threads into an
+existing conversation. You review every draft in Gmail and hit send yourself —
+the script never sends or deletes mail.
 
-It pairs well with [Claude Code](https://claude.com/claude-code): point Claude at
-your inbox to find recruiter emails, have it write each reply, and this script
-turns them into ready-to-send drafts with the attachment. (The reason a script
-is needed at all: most Gmail integrations can't attach a local file — they'd
-need the whole file inlined as base64. This script reads the file from disk and
-attaches it natively.)
+It pairs well with [Claude Code](https://claude.com/claude-code): describe the
+email you want and the file to attach, and Claude can fill in the drafts for you;
+this script turns them into ready-to-send drafts with the attachment.
+
+The reason a script is needed at all: most Gmail integrations can't attach a
+local file — they'd need the whole file inlined as base64. This script reads each
+file from disk and attaches it natively.
 
 ## What you'll end up with
 
-- A draft reply per recruiter, sitting in your Gmail **Drafts**, each:
-  - threaded to the original message (shows up in the same conversation),
-  - with your resume attached as a real file,
-  - signed with your name/contact.
+- One draft per entry, sitting in your Gmail **Drafts**, each:
+  - addressed (and optionally cc'd) to whoever you specify,
+  - with one or more files attached as real attachments,
+  - optionally threaded into an existing conversation (a reply),
+  - signed with your optional signature.
 - Nothing is ever sent automatically. You read and send each one.
 
 ## Requirements
@@ -27,101 +30,83 @@ attaches it natively.)
 
 ## One-time setup
 
-### 1. Get the code and install deps
+### 1. Install deps
 
 ```bash
 pip install -r requirements.txt
 ```
 
-### 2. Create a Google OAuth client (this is the fiddly part — do it once)
+### 2. Create a Google OAuth client (the fiddly part — do it once)
 
 The script needs permission to talk to *your* Gmail. Google issues that via an
-OAuth "Desktop app" client. Steps:
+OAuth "Desktop app" client:
 
 1. Go to <https://console.cloud.google.com/> and create a project (any name).
 2. **APIs & Services → Library →** search "Gmail API" → **Enable**.
 3. **APIs & Services → OAuth consent screen:**
    - User type: **External**.
-   - Fill in app name + your email where required; you can skip optional fields.
-   - **Scopes:** you don't have to add any here.
+   - Fill in app name + your email where required; optional fields can be skipped.
    - **Test users:** add the Gmail address you'll be drafting from. (While the
      app is in "Testing", only listed test users can authorize it — that's fine.)
 4. **APIs & Services → Credentials → Create credentials → OAuth client ID:**
-   - Application type: **Desktop app**.
-   - Create, then **Download JSON**.
+   - Application type: **Desktop app** → Create → **Download JSON**.
 5. Save that downloaded file in this folder as **`credentials.json`**.
 
-> Why Desktop app? It uses a localhost redirect, which is what the script's
-> consent flow expects. If you accidentally make a "Web" client you'll get a
-> `redirect_uri_mismatch` error — just create a Desktop one instead.
+> Why Desktop app? It uses a localhost redirect, which is what the consent flow
+> expects. A "Web" client gives a `redirect_uri_mismatch` error — make a Desktop
+> one instead.
 
-### 3. Add your resume
-
-Drop your resume (`.docx` or `.pdf`) into this folder, then set
-`RESUME_FILENAME` near the top of `gmail_drafts.py` to match its name.
-
-### 4. Set your signature
-
-Edit `SIGNATURE` near the top of `gmail_drafts.py` with your name and contact.
-
-### 5. Authenticate (one time)
+### 3. Authenticate (one time)
 
 ```bash
 python gmail_drafts.py auth
 ```
 
-This opens a browser, asks you to pick your Google account and grant access,
-then caches a `token.json` so you won't have to log in again. (You may see an
-"unverified app" warning because it's your own personal client — continue past
-it.)
+This opens a browser, asks you to grant access, then caches a `token.json` so you
+won't log in again. (You may see an "unverified app" warning because it's your
+own personal client — continue past it.)
 
 ## Everyday use
 
-1. **Write the replies.** Edit the `DRAFTS` list in `gmail_drafts.py` — one
-   entry per recruiter (recipient, subject, the message id you're replying to,
-   and the body). The file has an example entry showing the shape. If you use
-   Claude, ask it to read each recruiter email and draft the `body` and fill in
-   `to` / `subject` / `orig_id` for you.
-2. **Preview the list** (no API calls):
+1. **Set your signature** (optional): edit `SIGNATURE` near the top of
+   `gmail_drafts.py`, or set it to `""`.
+2. **Define the drafts.** Edit the `DRAFTS` list in `gmail_drafts.py`. Each entry:
+
+   | field | required | meaning |
+   |-------|----------|---------|
+   | `key` | yes | short nickname, used with `--only` / `--skip` |
+   | `to` | yes | recipient address, or a list of addresses |
+   | `subject` | yes | the subject line |
+   | `body` | yes | plain-text body (signature is appended automatically) |
+   | `cc` | no | address or list of addresses |
+   | `attachments` | no | list of file paths — names in this folder, or absolute paths |
+   | `reply_to_id` | no | a Gmail message id to reply to (threads the draft); omit for a new email |
+
+3. **Preview** (no API calls):
    ```bash
    python gmail_drafts.py list
    ```
-3. **Create the drafts:**
+4. **Create the drafts:**
    ```bash
-   python gmail_drafts.py create               # all of them
+   python gmail_drafts.py create                # all of them
    python gmail_drafts.py create --only example # just one, by its key
    python gmail_drafts.py create --skip a,b     # all except these keys
    ```
-4. Open Gmail → **Drafts**, review, and send.
+5. Open Gmail → **Drafts**, review, and send.
 
-### Finding `orig_id` (the message you're replying to)
+### Replying to an existing email
 
-`orig_id` is the Gmail message id of the recruiter's email. Easiest path: ask
-Claude to find it ("what's the message id of the email from <recruiter>?").
-The `create` command uses it to thread the reply and to copy the right
-`In-Reply-To`/`References` headers.
-
-### Cleaning up duplicate drafts
-
-If you made text-only drafts earlier (e.g. via another tool) and want to keep
-only the ones with the resume attached:
-
-```bash
-python gmail_drafts.py cleanup            # dry run — shows what it would delete
-python gmail_drafts.py cleanup --confirm  # actually delete the text-only ones
-```
-
-It only ever touches drafts addressed to recipients in your `DRAFTS` list, and
-keeps any draft that has a resume attached.
+Set `reply_to_id` to the Gmail message id of the email you're replying to, and
+keep `subject` as `Re: <original subject>`. The draft will land in the same
+conversation with the correct threading headers. If you use Claude, ask it to
+find the message id for you ("what's the message id of the email from <person>?").
 
 ## Safety notes
 
 - **Scope is `gmail.modify`** — read mail + create/delete *drafts*. It cannot
   send mail or permanently delete messages.
 - **`credentials.json` and `token.json` are secrets.** They're git-ignored.
-  Don't commit or share them — anyone with them can act on your Gmail drafts.
-- Keep anything sensitive (e.g. SSN, full DOB) out of email bodies entirely.
-  Recruiters don't need it at the outreach stage.
+  Don't commit or share them — anyone with them can act on your Gmail.
 
 ## Files
 
@@ -132,7 +117,6 @@ keeps any draft that has a resume attached.
 | `credentials.json` | **You provide this** — your OAuth client from Google Cloud. Git-ignored. |
 | `token.json` | Created on first `auth`. Git-ignored. |
 | `CLAUDE.md` | Notes for Claude Code, if you use it to drive this. |
-| `<your resume>` | The file that gets attached. |
 
 ## Troubleshooting
 
@@ -143,6 +127,5 @@ keeps any draft that has a resume attached.
   **Desktop app** client instead and replace `credentials.json`.
 - **`access_denied` / app blocked** — add your Gmail address as a **Test user**
   on the OAuth consent screen.
-- **Unicode errors in the console (Windows)** — the script already forces UTF-8
-  output; if you still hit issues, run in Windows Terminal rather than the
-  legacy console.
+- **Unicode errors in the console (Windows)** — the script forces UTF-8 output;
+  if you still hit issues, use Windows Terminal rather than the legacy console.

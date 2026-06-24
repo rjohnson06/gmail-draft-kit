@@ -1,32 +1,31 @@
 #!/usr/bin/env python3
 """
-Create Gmail reply-drafts with your resume attached, via the Gmail API.
+Create Gmail draft emails — with file attachments — via the Gmail API.
 
-Why this exists: most Gmail integrations can't attach a local file. This script
-reads your resume (.docx or .pdf) straight from disk, attaches it natively, and
-threads each reply to the recruiter's original message so it lands in the right
-conversation. It only ever creates DRAFTS — the scope it requests (gmail.modify)
-can read your mail and create drafts, but it cannot send mail or permanently
-delete anything.
+Why this exists: most Gmail integrations can't attach a local file (they'd need
+the whole file inlined as a giant base64 string). This script reads each file
+from disk and attaches it natively. It can draft a brand-new email or a reply
+that threads into an existing conversation. It only ever creates DRAFTS — the
+scope it requests (gmail.modify) can read mail and create/delete drafts, but it
+cannot send mail or permanently delete messages.
 
 Usage:
     python gmail_drafts.py auth                 # one-time: opens a browser for consent, caches token.json
     python gmail_drafts.py list                 # show the configured drafts (no API calls)
-    python gmail_drafts.py create               # create all drafts (with resume attached)
+    python gmail_drafts.py create               # create all drafts (with attachments)
     python gmail_drafts.py create --only mykey  # just one (by its "key")
     python gmail_drafts.py create --skip a,b    # create all except these keys
-    python gmail_drafts.py cleanup              # dry-run: list text-only recruiter drafts to delete
-    python gmail_drafts.py cleanup --confirm    # actually delete them
 
-Files used (all in this folder):
+Files used (all in this folder unless you give absolute paths):
     credentials.json    OAuth client downloaded from Google Cloud Console (you provide this)
     token.json          cached auth token, created on first `auth` (git-ignored)
-    <your resume file>  the document that gets attached (set RESUME_FILENAME below)
+    <attachments>        any files you reference in a draft's "attachments" list
 
 See README.md for the full one-time Google Cloud setup.
 """
 import argparse
 import base64
+import mimetypes
 import os
 import sys
 from email.mime.base import MIMEBase
@@ -43,43 +42,40 @@ from googleapiclient.discovery import build
 # EDIT THIS SECTION
 # ---------------------------------------------------------------------------
 
-# Your resume file, sitting in this same folder. Word (.docx) or PDF both work.
-RESUME_FILENAME = "MyResume.docx"
-
-# This signature is appended to the bottom of every draft body.
+# Optional text appended to the bottom of every draft body. Set to "" for none.
 SIGNATURE = (
     "\n\n"
     "Best,\n"
-    "Your Name\n"
-    "you@example.com | 555-555-5555"
+    "Your Name"
 )
 
-# One entry per reply you want drafted. Each draft replies to `orig_id` (the
-# recruiter's message id) so it threads into the right conversation.
+# One entry per draft you want to create.
 #
-# How to find orig_id: open the recruiter's email in Gmail, or ask Claude to
-# look it up for you ("find the message id of the email from <recruiter>").
-# The Gmail message id is the hex string Claude/the API returns for that message.
+#   key          short nickname, used with --only / --skip
+#   to           recipient address (string) or list of addresses
+#   cc           (optional) address or list of addresses
+#   subject      the subject line. For a reply, keep "Re: " + the original subject.
+#   body         the plain-text body. SIGNATURE (above) is appended automatically.
+#   attachments  (optional) list of file paths — names in this folder, or absolute paths
+#   reply_to_id  (optional) a Gmail message id to reply to; the draft threads into
+#                that conversation and copies the right In-Reply-To/References headers.
+#                Leave it out (or None) to create a brand-new email.
 #
-# Tip: let Claude draft the `body` text for each recruiter from the original
-# email — that's what this kit is designed for. Keep the placeholders below as a
-# template for the shape of an entry.
+# Tip: if you use Claude Code, ask it to fill in these entries for you — e.g.
+# "draft a reply to the email from <person> and attach <file>".
 DRAFTS = [
     {
-        "key": "example",                                  # short nickname, used with --only / --skip
-        "to": "recruiter@example.com",                     # who the reply goes to
-        "subject": "Re: Senior Software Engineer role",    # keep "Re: " + their subject so it threads
-        "orig_id": "REPLACE_WITH_GMAIL_MESSAGE_ID",        # the recruiter message you're replying to
+        "key": "example",
+        "to": "someone@example.com",
+        "subject": "Files you asked for",
         "body": (
-            "Hi <Recruiter>,\n\n"
-            "Thanks for reaching out about the <role> — I'm interested. <One or two lines "
-            "tying your background to what they listed.>\n\n"
-            "A few quick details:\n"
-            "- Current location: <city> (open to <onsite/hybrid/remote>)\n"
-            "- Work authorization: <e.g. U.S. Citizen — no sponsorship required>\n"
-            "- Rate: <$X/hr on W2 or C2C>\n\n"
-            "My resume is attached. Happy to hop on a call — what times work for you?"
+            "Hi <Name>,\n\n"
+            "<Your message here.> The files are attached.\n\n"
+            "Let me know if you need anything else."
         ),
+        "attachments": ["example.pdf"],
+        # "cc": ["other@example.com"],
+        # "reply_to_id": "REPLACE_WITH_GMAIL_MESSAGE_ID",   # uncomment to make this a threaded reply
     },
 ]
 
@@ -92,19 +88,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]
 TOKEN_PATH = os.path.join(HERE, "token.json")
 CREDENTIALS_PATH = os.path.join(HERE, "credentials.json")
-RESUME_PATH = os.path.join(HERE, RESUME_FILENAME)
-
-# MIME type for the attachment, picked from the resume's extension.
-_MIME_BY_EXT = {
-    ".docx": ("application", "vnd.openxmlformats-officedocument.wordprocessingml.document"),
-    ".pdf": ("application", "pdf"),
-    ".doc": ("application", "msword"),
-}
 
 
-def _resume_mime():
-    ext = os.path.splitext(RESUME_PATH)[1].lower()
-    return _MIME_BY_EXT.get(ext, ("application", "octet-stream"))
+def _as_list(value):
+    if not value:
+        return []
+    return [value] if isinstance(value, str) else list(value)
+
+
+def _resolve(path):
+    """Allow attachment paths relative to this folder, or absolute."""
+    return path if os.path.isabs(path) else os.path.join(HERE, path)
 
 
 def get_service():
@@ -133,51 +127,50 @@ def get_service():
     return build("gmail", "v1", credentials=creds)
 
 
-def build_reply(service, d):
-    """Build a threaded MIME reply with the resume attached; return (raw, threadId)."""
-    orig = (
-        service.users()
-        .messages()
-        .get(userId="me", id=d["orig_id"], format="metadata",
-             metadataHeaders=["Message-ID", "Subject"])
-        .execute()
-    )
-    thread_id = orig["threadId"]
-    headers = {h["name"].lower(): h["value"] for h in orig["payload"]["headers"]}
-    orig_msgid = headers.get("message-id")
-
-    msg = MIMEMultipart()
-    msg["To"] = d["to"]
-    msg["Subject"] = d["subject"]
-    if orig_msgid:
-        msg["In-Reply-To"] = orig_msgid
-        msg["References"] = orig_msgid
-    msg.attach(MIMEText(d["body"] + SIGNATURE, "plain", "utf-8"))
-
-    with open(RESUME_PATH, "rb") as f:
-        part = MIMEBase(*_resume_mime())
+def _attach_file(msg, path):
+    full = _resolve(path)
+    if not os.path.exists(full):
+        sys.exit(f"Attachment not found: {full}")
+    ctype, _ = mimetypes.guess_type(full)
+    maintype, subtype = (ctype.split("/", 1) if ctype else ("application", "octet-stream"))
+    with open(full, "rb") as f:
+        part = MIMEBase(maintype, subtype)
         part.set_payload(f.read())
     encoders.encode_base64(part)
-    part.add_header(
-        "Content-Disposition", "attachment", filename=os.path.basename(RESUME_PATH)
-    )
+    part.add_header("Content-Disposition", "attachment", filename=os.path.basename(full))
     msg.attach(part)
+
+
+def build_message(service, d):
+    """Build a MIME draft (optionally threaded); return (raw, threadId or None)."""
+    thread_id = None
+    msg = MIMEMultipart()
+    msg["To"] = ", ".join(_as_list(d["to"]))
+    if d.get("cc"):
+        msg["Cc"] = ", ".join(_as_list(d["cc"]))
+    msg["Subject"] = d["subject"]
+
+    reply_id = d.get("reply_to_id")
+    if reply_id:
+        orig = (
+            service.users().messages()
+            .get(userId="me", id=reply_id, format="metadata",
+                 metadataHeaders=["Message-ID", "Subject"])
+            .execute()
+        )
+        thread_id = orig["threadId"]
+        headers = {h["name"].lower(): h["value"] for h in orig["payload"]["headers"]}
+        orig_msgid = headers.get("message-id")
+        if orig_msgid:
+            msg["In-Reply-To"] = orig_msgid
+            msg["References"] = orig_msgid
+
+    msg.attach(MIMEText(d["body"] + SIGNATURE, "plain", "utf-8"))
+    for path in _as_list(d.get("attachments")):
+        _attach_file(msg, path)
 
     raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
     return raw, thread_id
-
-
-def _addrs(value):
-    import re
-    return {a.lower() for a in re.findall(r"[\w.+-]+@[\w.-]+", value or "")}
-
-
-def _has_resume(payload):
-    """True only if a resume-type file is attached — ignores inline images like email logos."""
-    name = (payload.get("filename") or "").lower()
-    if name.endswith((".docx", ".pdf", ".doc")):
-        return True
-    return any(_has_resume(p) for p in (payload.get("parts") or []))
 
 
 def cmd_auth(_args):
@@ -187,12 +180,13 @@ def cmd_auth(_args):
 
 def cmd_list(_args):
     for d in DRAFTS:
-        print(f"  {d['key']:<16} -> {d['to']:<32} {d['subject']}")
+        kind = "reply" if d.get("reply_to_id") else "new"
+        files = ", ".join(_as_list(d.get("attachments"))) or "(no attachments)"
+        to = ", ".join(_as_list(d["to"]))
+        print(f"  {d['key']:<16} [{kind:<5}] -> {to:<32} {d['subject']}  | {files}")
 
 
 def cmd_create(args):
-    if not os.path.exists(RESUME_PATH):
-        sys.exit(f"Resume not found: {RESUME_PATH}  (set RESUME_FILENAME at the top of this script)")
     skip = {s.strip() for s in (args.skip or "").split(",") if s.strip()}
     if args.only and not any(d["key"] == args.only for d in DRAFTS):
         sys.exit(f"No draft with key '{args.only}'. Keys: {[d['key'] for d in DRAFTS]}")
@@ -202,45 +196,14 @@ def cmd_create(args):
         if (not args.only or d["key"] == args.only) and d["key"] not in skip
     ]
     for d in targets:
-        raw, thread_id = build_reply(service, d)
-        draft = (
-            service.users()
-            .drafts()
-            .create(userId="me", body={"message": {"raw": raw, "threadId": thread_id}})
-            .execute()
-        )
-        print(f"  [ok] {d['key']:<16} draft {draft['id']} -> {d['to']} (resume attached)")
-
-
-def cmd_cleanup(args):
-    """Delete OLD text-only drafts to the same recruiters, keeping the ones with the resume attached."""
-    service = get_service()
-    recruiters = {d["to"].lower() for d in DRAFTS}
-    stubs = service.users().drafts().list(userId="me", maxResults=500).execute().get("drafts", [])
-    keepers, candidates = [], []
-    for stub in stubs:
-        dft = service.users().drafts().get(userId="me", id=stub["id"], format="full").execute()
-        payload = dft["message"]["payload"]
-        headers = {h["name"].lower(): h["value"] for h in payload.get("headers", [])}
-        to = _addrs(headers.get("to")) & recruiters
-        if not to:
-            continue  # leave unrelated drafts completely alone
-        row = (stub["id"], ",".join(sorted(to)), headers.get("subject", "")[:48])
-        (keepers if _has_resume(payload) else candidates).append(row)
-
-    print(f"KEEP (resume attached): {len(keepers)}")
-    for r in keepers:
-        print(f"   keep  {r[1]:<32} {r[2]}")
-    print(f"DELETE (no attachment): {len(candidates)}")
-    for r in candidates:
-        print(f"   del   {r[1]:<32} {r[2]}")
-
-    if not args.confirm:
-        print(f"\nDry run — nothing deleted. Re-run with --confirm to delete these {len(candidates)}.")
-        return
-    for r in candidates:
-        service.users().drafts().delete(userId="me", id=r[0]).execute()
-    print(f"\nDeleted {len(candidates)} old drafts. {len(keepers)} keepers remain.")
+        raw, thread_id = build_message(service, d)
+        body = {"message": {"raw": raw}}
+        if thread_id:
+            body["message"]["threadId"] = thread_id
+        draft = service.users().drafts().create(userId="me", body=body).execute()
+        n = len(_as_list(d.get("attachments")))
+        print(f"  [ok] {d['key']:<16} draft {draft['id']} -> {', '.join(_as_list(d['to']))} "
+              f"({n} attachment{'s' if n != 1 else ''})")
 
 
 def main():
@@ -254,11 +217,8 @@ def main():
     sub.add_parser("list").set_defaults(func=cmd_list)
     c = sub.add_parser("create")
     c.add_argument("--only", help="create only the draft with this key")
-    c.add_argument("--skip", help="comma-separated keys to skip (e.g. already-created ones)")
+    c.add_argument("--skip", help="comma-separated keys to skip")
     c.set_defaults(func=cmd_create)
-    cl = sub.add_parser("cleanup")
-    cl.add_argument("--confirm", action="store_true", help="actually delete (default is dry-run)")
-    cl.set_defaults(func=cmd_cleanup)
     args = p.parse_args()
     args.func(args)
 
