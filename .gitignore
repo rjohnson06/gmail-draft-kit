@@ -1,0 +1,14 @@
+# Secrets — never commit these
+credentials.json
+token.json
+
+# Your resume / personal docs
+*.docx
+*.pdf
+*.doc
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
